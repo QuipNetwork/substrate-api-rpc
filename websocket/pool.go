@@ -3,6 +3,7 @@ package websocket
 import (
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -62,6 +63,9 @@ func (c *channelPool) Get() (*PoolConn, error) {
 	var err error
 	select {
 	case conn := <-conns:
+		if conn != nil && conn.IsConnected() && conn.GetURL() != Endpoint() {
+			conn.Close() // left over from a node that has failed since
+		}
 		if conn == nil || !conn.IsConnected() {
 			conn, err = factory()
 			if err != nil {
@@ -161,6 +165,9 @@ func (c *channelPool) wrapConn(conn *recws.RecConn) *PoolConn {
 
 var wsPool Pool
 
+// SendWsRequest sends one request and reads its answer into v, over c or, if c is
+// nil, over a pooled connection. A connection that fails is closed, whoever owns
+// it: it never works again, and the pool replaces only closed connections.
 func SendWsRequest(c WsConn, v interface{}, action []byte) (err error) {
 	var p *PoolConn
 	if c == nil {
@@ -171,14 +178,16 @@ func SendWsRequest(c WsConn, v interface{}, action []byte) (err error) {
 		c = p.Conn
 	}
 	if err = c.WriteMessage(websocket.TextMessage, action); err != nil {
-		if p != nil {
-			p.MarkUnusable()
-		}
+		c.Close()
 		return fmt.Errorf("websocket send error: %v", err)
 	}
 	if err = c.ReadJSON(v); err != nil {
-		if p != nil {
-			p.MarkUnusable()
+		c.Close()
+		// The node took the request but never answered. A new connection to it
+		// would wait just as long, so use another node.
+		var timeout net.Error
+		if conn, ok := c.(*recws.RecConn); ok && errors.As(err, &timeout) && timeout.Timeout() {
+			EndpointFailed(conn.GetURL(), err)
 		}
 		return
 	}

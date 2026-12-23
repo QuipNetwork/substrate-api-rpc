@@ -407,6 +407,9 @@ LOOP:
 		nextItvl := b.Duration()
 		wsConn, httpResp, err := rc.dialer.Dial(rc.url, rc.reqHeader)
 		if err != nil {
+			rc.mu.Lock()
+			rc.dialErr, rc.httpResp = err, httpResp
+			rc.mu.Unlock()
 			break LOOP
 		}
 		rc.mu.Lock()
