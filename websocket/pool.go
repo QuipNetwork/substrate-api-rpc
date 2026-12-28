@@ -1,9 +1,9 @@
 package websocket
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -178,18 +178,29 @@ func SendWsRequest(c WsConn, v interface{}, action []byte) (err error) {
 		c = p.Conn
 	}
 	if err = c.WriteMessage(websocket.TextMessage, action); err != nil {
-		c.Close()
+		connectionLost(c, err)
 		return fmt.Errorf("websocket send error: %v", err)
 	}
-	if err = c.ReadJSON(v); err != nil {
+	// Reading and decoding are separate steps, so that an answer that makes no
+	// sense is not mistaken for a node that hung up.
+	_, answer, err := c.ReadMessage()
+	if err != nil {
+		connectionLost(c, err)
+		return err
+	}
+	if err = json.Unmarshal(answer, v); err != nil {
 		c.Close()
-		// The node took the request but never answered. A new connection to it
-		// would wait just as long, so use another node.
-		var timeout net.Error
-		if conn, ok := c.(*recws.RecConn); ok && errors.As(err, &timeout) && timeout.Timeout() {
-			EndpointFailed(conn.GetURL(), err)
-		}
-		return
+		return err
 	}
 	return nil
+}
+
+// connectionLost closes c and moves on to the next node: the current one hung up
+// or never answered, and may do the same on every new connection. A connection
+// that was already closed on this side says nothing about the node.
+func connectionLost(c WsConn, err error) {
+	c.Close()
+	if conn, ok := c.(*recws.RecConn); ok && !errors.Is(err, recws.ErrNotConnected) {
+		EndpointFailed(conn.GetURL(), err)
+	}
 }

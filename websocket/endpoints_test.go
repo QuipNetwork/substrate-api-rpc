@@ -15,7 +15,9 @@ import (
 )
 
 // fakeNode answers every request with its name. It can be stopped, started
-// again on the same address, told to stop answering, or to refuse connections.
+// again on the same address, told to stop answering, to refuse connections, or
+// to answer the first request of each connection and treat the others as after
+// says.
 type fakeNode struct {
 	t      *testing.T
 	name   string
@@ -23,6 +25,7 @@ type fakeNode struct {
 	srv    *http.Server
 	silent atomic.Bool
 	refuse atomic.Int32
+	after  func(*websocket.Conn)
 	mu     sync.Mutex
 	conns  []*websocket.Conn
 }
@@ -56,9 +59,13 @@ func (n *fakeNode) serve(w http.ResponseWriter, r *http.Request) {
 	n.mu.Lock()
 	n.conns = append(n.conns, c)
 	n.mu.Unlock()
-	for {
+	for first := true; ; first = false {
 		if _, _, err := c.ReadMessage(); err != nil {
 			return
+		}
+		if n.after != nil && !first {
+			n.after(c)
+			continue
 		}
 		if !n.silent.Load() {
 			b, _ := json.Marshal(map[string]string{"result": n.name})
@@ -172,6 +179,69 @@ func TestFailoverWhenNodeStopsAnswering(t *testing.T) {
 	name, failed := askUntil(t, 10)
 	require.Equal(t, "b", name)
 	require.Equal(t, 1, failed, "the other connections to a must not be waited on")
+}
+
+// checkAnswers is an endpoint check that any node passes if it answers.
+func checkAnswers(c WsConn) error {
+	var v struct{ Result string }
+	return SendWsRequest(c, &v, []byte(`{}`))
+}
+
+func TestFailoverWhenNodeHangsUp(t *testing.T) {
+	for name, hangUp := range map[string]func(*websocket.Conn){
+		"without a word": func(c *websocket.Conn) { _ = c.Close() },
+		"with a close message": func(c *websocket.Conn) {
+			_ = c.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, ""))
+			_ = c.Close()
+		},
+		"with a reset": func(c *websocket.Conn) {
+			_ = c.UnderlyingConn().(*net.TCPConn).SetLinger(0)
+			_ = c.Close()
+		},
+		"halfway through an answer": func(c *websocket.Conn) {
+			_, _ = c.UnderlyingConn().Write([]byte{0x81, 20, '{', '"'})
+			_ = c.Close()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b := newNode(t, "a"), newNode(t, "b")
+			a.after = hangUp
+			SetEndpointCheck(checkAnswers)
+			setup(t, a.url()+","+b.url(), 1)
+			require.Equal(t, a.url(), Endpoint(), "a passes the check")
+
+			got, failed := askUntil(t, 5)
+			require.Equal(t, "b", got)
+			require.Equal(t, 1, failed)
+		})
+	}
+}
+
+func TestBadAnswerDoesNotMoveToNextNode(t *testing.T) {
+	for name, answer := range map[string]string{"empty": "", "cut short": `{"result":`, "not JSON": "hello"} {
+		t.Run(name, func(t *testing.T) {
+			a, b := newNode(t, "a"), newNode(t, "b")
+			a.after = func(c *websocket.Conn) { _ = c.WriteMessage(websocket.TextMessage, []byte(answer)) }
+			SetEndpointCheck(checkAnswers)
+			setup(t, a.url()+","+b.url(), 1)
+			_, err := ask(t)
+			require.Error(t, err)
+			require.Equal(t, a.url(), Endpoint())
+		})
+	}
+}
+
+func TestOwnClosedConnectionDoesNotMoveToNextNode(t *testing.T) {
+	a, b := newNode(t, "a"), newNode(t, "b")
+	setup(t, a.url()+","+b.url(), 1)
+	c, err := Init()
+	require.NoError(t, err)
+	c.Conn.Close()
+	require.Error(t, SendWsRequest(c.Conn, &struct{}{}, []byte(`{}`)))
+	require.NoError(t, c.Close())
+	name, err := ask(t)
+	require.NoError(t, err)
+	require.Equal(t, "a", name)
 }
 
 func TestFailoverWhenCheckRejectsNode(t *testing.T) {
