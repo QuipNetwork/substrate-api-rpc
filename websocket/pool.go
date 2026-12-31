@@ -1,6 +1,7 @@
 package websocket
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -62,6 +63,9 @@ func (c *channelPool) Get() (*PoolConn, error) {
 	var err error
 	select {
 	case conn := <-conns:
+		if conn != nil && conn.IsConnected() && conn.GetURL() != Endpoint() {
+			conn.Close() // left over from a node that has failed since
+		}
 		if conn == nil || !conn.IsConnected() {
 			conn, err = factory()
 			if err != nil {
@@ -161,6 +165,9 @@ func (c *channelPool) wrapConn(conn *recws.RecConn) *PoolConn {
 
 var wsPool Pool
 
+// SendWsRequest sends one request and reads its answer into v, over c or, if c is
+// nil, over a pooled connection. A connection that fails is closed, whoever owns
+// it: it never works again, and the pool replaces only closed connections.
 func SendWsRequest(c WsConn, v interface{}, action []byte) (err error) {
 	var p *PoolConn
 	if c == nil {
@@ -171,16 +178,29 @@ func SendWsRequest(c WsConn, v interface{}, action []byte) (err error) {
 		c = p.Conn
 	}
 	if err = c.WriteMessage(websocket.TextMessage, action); err != nil {
-		if p != nil {
-			p.MarkUnusable()
-		}
-		return fmt.Errorf("websocket send error: %v", err)
+		connectionLost(c, err)
+		return fmt.Errorf("websocket send error: %w", err)
 	}
-	if err = c.ReadJSON(v); err != nil {
-		if p != nil {
-			p.MarkUnusable()
-		}
-		return
+	// Reading and decoding are separate steps, so that an answer that makes no
+	// sense is not mistaken for a node that hung up.
+	_, answer, err := c.ReadMessage()
+	if err != nil {
+		connectionLost(c, err)
+		return err
+	}
+	if err = json.Unmarshal(answer, v); err != nil {
+		c.Close()
+		return err
 	}
 	return nil
+}
+
+// connectionLost closes c and moves on to the next node: the current one hung up
+// or never answered, and may do the same on every new connection. A connection
+// that was already closed on this side says nothing about the node.
+func connectionLost(c WsConn, err error) {
+	c.Close()
+	if conn, ok := c.(*recws.RecConn); ok && !errors.Is(err, recws.ErrNotConnected) {
+		EndpointFailed(conn.GetURL(), err)
+	}
 }

@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/shopspring/decimal"
 )
@@ -107,7 +108,11 @@ func (p *JsonRpcResult) ToString() (string, error) {
 	if p.Result == nil {
 		return "", nil
 	}
-	return p.Result.(string), nil
+	s, ok := p.Result.(string)
+	if !ok {
+		return "", fmt.Errorf("the result is %T, not a string", p.Result)
+	}
+	return s, nil
 }
 
 func (p *JsonRpcResult) ToInterfaces() ([]interface{}, error) {
@@ -239,10 +244,7 @@ func (p *JsonRpcResult) ToBlock() *BlockResult {
 	if p.CheckErr() != nil {
 		return nil
 	}
-	if (p).Result == nil {
-		return nil
-	}
-	result := (p).Result.(map[string]interface{})
+	result, _ := (p).Result.(map[string]interface{})
 	if len(result) == 0 {
 		return nil
 	}

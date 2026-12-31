@@ -5,6 +5,7 @@ package recws
 import (
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log"
 	"math/rand"
 	"net/http"
@@ -19,6 +20,10 @@ import (
 // ErrNotConnected is returned when the application read/writes
 // a message and the connection is closed
 var ErrNotConnected = errors.New("websocket: not connected")
+
+// ErrInvalidURL is the dial error for an address that can't be used. It leaves
+// out the address, which can hold credentials.
+var ErrInvalidURL = errors.New("not a valid ws:// or wss:// address")
 
 // The RecConn type represents a Reconnecting WebSocket connection.
 type RecConn struct {
@@ -194,27 +199,18 @@ func (rc *RecConn) setReqHeader(reqHeader http.Header) {
 	rc.reqHeader = reqHeader
 }
 
-// parseURL parses current url
-func (rc *RecConn) parseURL(urlStr string) (string, error) {
-	if urlStr == "" {
-		return "", errors.New("dial: url cannot be empty")
-	}
-
+// CheckURL returns an error that wraps ErrInvalidURL if urlStr can't be dialed.
+func CheckURL(urlStr string) error {
 	u, err := url.Parse(urlStr)
-
-	if err != nil {
-		return "", errors.New("url: " + err.Error())
+	switch {
+	case err != nil:
+		return ErrInvalidURL // the parser's own error repeats the address
+	case u.Scheme != "ws" && u.Scheme != "wss", u.Host == "":
+		return ErrInvalidURL
+	case u.User != nil:
+		return fmt.Errorf("%w: user name and password are not allowed", ErrInvalidURL)
 	}
-
-	if u.Scheme != "ws" && u.Scheme != "wss" {
-		return "", errors.New("url: websocket uris must start with ws or wss scheme")
-	}
-
-	if u.User != nil {
-		return "", errors.New("url: user name and password are not allowed in websocket URIs")
-	}
-
-	return urlStr, nil
+	return nil
 }
 
 func (rc *RecConn) setDefaultRecIntvlMin() {
@@ -291,16 +287,19 @@ func (rc *RecConn) getHandshakeTimeout() time.Duration {
 // the origin (Origin), subprotocols (Sec-WebSocket-Protocol) and cookies
 // (Cookie). Use GetHTTPResponse() method for the response.Header to get
 // the selected subprotocol (Sec-WebSocket-Protocol) and cookies (Set-Cookie).
+//
+// An address that can't be dialed is reported by GetDialError, like any other
+// failure to connect.
 func (rc *RecConn) Dial(urlStr string, reqHeader http.Header) {
-
-	urlStr, err := rc.parseURL(urlStr)
-
-	if err != nil {
-		log.Fatalf("Dial: %v", err)
+	rc.setURL(urlStr)
+	if err := CheckURL(urlStr); err != nil {
+		rc.mu.Lock()
+		rc.dialErr = err
+		rc.mu.Unlock()
+		return
 	}
 
 	// Config
-	rc.setURL(urlStr)
 	rc.setReqHeader(reqHeader)
 	rc.setDefaultRecIntvlMin()
 	rc.setDefaultRecIntvlMax()
@@ -407,6 +406,9 @@ LOOP:
 		nextItvl := b.Duration()
 		wsConn, httpResp, err := rc.dialer.Dial(rc.url, rc.reqHeader)
 		if err != nil {
+			rc.mu.Lock()
+			rc.dialErr, rc.httpResp = err, httpResp
+			rc.mu.Unlock()
 			break LOOP
 		}
 		rc.mu.Lock()

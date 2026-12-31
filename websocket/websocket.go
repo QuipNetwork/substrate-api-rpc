@@ -8,10 +8,7 @@ import (
 	"github.com/itering/substrate-api-rpc/pkg/recws"
 )
 
-var (
-	wsEndPoint = ""
-	maxCap     = 25
-)
+var maxCap = 25
 
 type WsConn interface {
 	Dial(urlStr string, reqHeader http.Header)
@@ -29,17 +26,7 @@ func Init(options ...Option) (*PoolConn, error) {
 	var err error
 	if wsPool == nil {
 		factory := func() (*recws.RecConn, error) {
-			SubscribeConn := &recws.RecConn{
-				KeepAliveTimeout: 10 * time.Second,
-				WriteTimeout:     time.Second * 30,
-				ReadTimeout:      time.Second * 30,
-				NonVerbose:       true,
-				HandshakeTimeout: time.Second * 5}
-			for _, o := range options {
-				o.Apply(SubscribeConn)
-			}
-			SubscribeConn.Dial(wsEndPoint, nil)
-			return SubscribeConn, err
+			return connect(options...), nil
 		}
 		if wsPool, err = NewChannelPool(1, maxCap, factory); err != nil {
 			fmt.Println("NewChannelPool", err)
@@ -50,10 +37,6 @@ func Init(options ...Option) (*PoolConn, error) {
 	}
 	conn, err := wsPool.Get()
 	return conn, err
-}
-
-func SetEndpoint(endpoint string) {
-	wsEndPoint = endpoint
 }
 
 // SetChannelPoolMaxCap set connection pool max cap
