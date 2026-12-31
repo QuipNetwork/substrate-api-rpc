@@ -1,8 +1,11 @@
 package websocket
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -22,19 +25,29 @@ var endpoints struct {
 
 // SetEndpoint sets the node to connect to. A comma-separated list sets several,
 // in order of preference. Setting the same value again keeps the current node.
-func SetEndpoint(endpoint string) {
+//
+// The error names the entries that are not ws:// or wss:// addresses, by their
+// number and without the address itself. The list is set all the same: such an
+// entry fails like a node that is down.
+func SetEndpoint(endpoint string) error {
 	var list []string
 	for _, e := range strings.Split(endpoint, ",") {
 		if e = strings.TrimSpace(e); e != "" {
 			list = append(list, e)
 		}
 	}
+	var invalid []error
+	for i, e := range list {
+		if err := recws.CheckURL(e); err != nil {
+			invalid = append(invalid, fmt.Errorf("endpoint %d of %d: %w", i+1, len(list), err))
+		}
+	}
 	endpoints.Lock()
 	defer endpoints.Unlock()
-	if strings.Join(list, ",") == strings.Join(endpoints.list, ",") {
-		return
+	if strings.Join(list, ",") != strings.Join(endpoints.list, ",") {
+		endpoints.list, endpoints.current = list, 0
 	}
-	endpoints.list, endpoints.current = list, 0
+	return errors.Join(invalid...)
 }
 
 // SetEndpointCheck sets a test that every new connection must pass before it is
@@ -56,6 +69,29 @@ func Endpoint() string {
 	return endpoints.list[endpoints.current]
 }
 
+// EndpointName names a node for a log: its place in the list and its host. An
+// address can hold credentials in its path, query or user name, so it must not
+// be logged itself.
+func EndpointName(endpoint string) string {
+	endpoints.RLock()
+	defer endpoints.RUnlock()
+	return endpointName(endpoint)
+}
+
+// endpointName is EndpointName for a caller that holds the lock.
+func endpointName(endpoint string) string {
+	host := "invalid address"
+	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
+		host = u.Host
+	}
+	for i, e := range endpoints.list {
+		if e == endpoint {
+			return fmt.Sprintf("endpoint %d of %d (%s)", i+1, len(endpoints.list), host)
+		}
+	}
+	return "endpoint " + host
+}
+
 // EndpointFailed moves on to the next node, unless another caller already has.
 func EndpointFailed(failed string, reason error) {
 	endpoints.Lock()
@@ -64,7 +100,7 @@ func EndpointFailed(failed string, reason error) {
 		return
 	}
 	endpoints.current = (endpoints.current + 1) % len(endpoints.list)
-	log.Printf("websocket: %s failed (%v), using %s", failed, reason, endpoints.list[endpoints.current])
+	log.Printf("websocket: %s failed (%s), using %s", endpointName(failed), FailureKind(reason), endpointName(endpoints.list[endpoints.current]))
 }
 
 // connect returns a connection to the current node, or to the first of the

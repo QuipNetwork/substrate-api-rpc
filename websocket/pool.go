@@ -179,7 +179,7 @@ func SendWsRequest(c WsConn, v interface{}, action []byte) (err error) {
 	}
 	if err = c.WriteMessage(websocket.TextMessage, action); err != nil {
 		connectionLost(c, err)
-		return fmt.Errorf("websocket send error: %v", err)
+		return fmt.Errorf("websocket send error: %w", err)
 	}
 	// Reading and decoding are separate steps, so that an answer that makes no
 	// sense is not mistaken for a node that hung up.
