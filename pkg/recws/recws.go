@@ -3,7 +3,6 @@
 package recws
 
 import (
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -265,7 +264,6 @@ func (rc *RecConn) setDefaultDialer(handshakeTimeout time.Duration) {
 	rc.dialer = &websocket.Dialer{
 		HandshakeTimeout: handshakeTimeout,
 		Proxy:            rc.Proxy,
-		TLSClientConfig:  &tls.Config{RootCAs: nil, InsecureSkipVerify: true},
 	}
 	if rc.WriteBufferSize > 0 {
 		rc.dialer.WriteBufferSize = rc.WriteBufferSize

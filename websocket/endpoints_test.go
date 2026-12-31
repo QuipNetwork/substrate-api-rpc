@@ -1,10 +1,13 @@
 package websocket
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -274,6 +277,31 @@ func TestRateLimitDoesNotMoveToNextNode(t *testing.T) {
 	a.refuse.Store(http.StatusBadGateway)
 	name, _ := askUntil(t, 5)
 	require.Equal(t, "b", name)
+}
+
+func TestFailoverWhenCertificateIsNotTrusted(t *testing.T) {
+	a, b := newNode(t, "a"), newNode(t, "b")
+	// A node whose certificate no known authority signed, as someone in between
+	// would present.
+	imposter := httptest.NewTLSServer(http.HandlerFunc(a.serve))
+	t.Cleanup(imposter.Close)
+	url := strings.Replace(imposter.URL, "https://", "wss://", 1)
+
+	quick := WithHandshakeTimeout(time.Second)
+	setup(t, url, 0)
+	c, err := Init(quick)
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	var untrusted x509.UnknownAuthorityError
+	require.ErrorAs(t, c.Conn.GetDialError(), &untrusted)
+
+	setup(t, url+","+b.url(), 0)
+	c, err = Init(quick)
+	require.NoError(t, err)
+	defer func() { _ = c.Close() }()
+	var v struct{ Result string }
+	require.NoError(t, SendWsRequest(c.Conn, &v, []byte(`{}`)))
+	require.Equal(t, "b", v.Result)
 }
 
 func TestNoNodeReachable(t *testing.T) {
